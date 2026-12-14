@@ -21,3 +21,6 @@ jobs:
 
       - name: Fuzz
         run: zsh test/fuzz.zsh
+
+      - name: Foreign owner
+        run: zsh test/foreign-owner.zsh
