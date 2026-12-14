@@ -13,6 +13,7 @@ done
 ln -s $commands[jq] $tmp/stubs/jq
 path=($tmp/stubs /usr/bin /bin)
 export HOME=$tmp/home
+unset NVM_DIR MISE_DATA_DIR
 source $root/detour.plugin.zsh
 
 scripts='"scripts": {"dev": "x", "test": "x", "start": "x"}'
@@ -65,6 +66,23 @@ fixture foreign-parent-json/yarn "$scripts" 'yarn (yarn.lock)' yarn.lock
 fixture foreign-parent-json/pnpm "$scripts" 'pnpm (pnpm-lock.yaml)' pnpm-lock.yaml
 fixture foreign-parent-json/bun "$scripts" 'bun (bun.lock)' bun.lock
 ln -s /etc/hosts $tmp/foreign-parent-json/package.json
+for name in .npmrc pnpm-workspace.yaml .pnpmfile.cjs; do
+  fixture foreign-$name/pnpm "$scripts" 'pnpm (pnpm-lock.yaml)' pnpm-lock.yaml
+  ln -s /etc/hosts $tmp/foreign-$name/$name
+done
+fixture foreign-.npmrc/yarn "$scripts" 'yarn (yarn.lock)' yarn.lock
+fixture foreign-.npmrc/bun "$scripts" 'bun (bun.lock)' bun.lock
+fixture physical-yarnrc/project "$scripts" 'yarn (yarn.lock)' yarn.lock
+ln -s /etc/hosts $tmp/physical-yarnrc/.yarnrc
+ln -s $tmp/physical-yarnrc/project $tmp/logical-yarnrc
+fixture physical-npmrc/project "$scripts" 'bun (bun.lock)' bun.lock
+print -r -- 'ignore-scripts=true' > $tmp/physical-npmrc/.npmrc
+ln -s $tmp/physical-npmrc/project $tmp/logical-npmrc
+label[logical-npmrc]='bun (bun.lock)'
+fixture own-link-chain "$scripts" 'yarn (yarn.lock)' yarn.lock
+: > $tmp/own-link-chain/target
+ln -s target $tmp/own-link-chain/hop
+ln -s hop $tmp/own-link-chain/.yarnrc
 fixture empty-script '"scripts": {"dev": ""}' 'bun (bun.lock)' bun.lock
 fixture pm-url '"packageManager": "yarn@https://x.test/yarn.tgz"' '' yarn.lock
 fixture pm-bare '"packageManager": "pnpm"' '' pnpm-lock.yaml
@@ -74,7 +92,10 @@ fixture pm-escaped '"packageManag\u0065r": "yarn@file:x.tgz"' '' yarn.lock
 fixture pm-escaped-valid '"packageManag\u0065r": "pnpm@9.1.0"' 'pnpm (packageManager)' package-lock.json
 fixture pm-parent '"packageManager": "yarn@https://x.test/yarn.tgz"' ''
 fixture pm-parent/app "$scripts" '' yarn.lock
-mkdir -p $tmp/rc/home-berry
+mkdir -p $tmp/rc/home-berry $tmp/rc/nvm/versions/node/v22.0.0/etc $tmp/rc/home-mise/.local/share/mise/installs/node/22/etc $tmp/rc/mise/installs/node/22/etc
+print -r -- 'ignore-scripts=true' > $tmp/rc/nvm/versions/node/v22.0.0/etc/npmrc
+print -r -- 'ignore-scripts=true' > $tmp/rc/home-mise/.local/share/mise/installs/node/22/etc/npmrc
+print -r -- 'ignore-scripts=true' > $tmp/rc/mise/installs/node/22/etc/npmrc
 print -r -- 'enableScripts: false' > $tmp/rc/home-berry/.yarnrc.yml
 mkdir -p $tmp/rc/home-npm $tmp/rc/home-yarn $tmp/rc/node/bin $tmp/rc/node/etc
 print -r -- 'ignore-scripts=true' > $tmp/rc/home-npm/.npmrc
@@ -196,6 +217,9 @@ refuses 'YARN_ENABLE_SCRIPTS=false yarn add zod'
 refuses 'yarn_enable_scripts=0 npm install'
 check 'YARN_ENABLE_SCRIPTS=true npm install' 'bun install' '*' 0
 refuses 'HOME=$tmp/rc/home-berry yarn install'
+refuses 'NVM_DIR=$tmp/rc/nvm npm install'
+refuses 'HOME=$tmp/rc/home-mise npm install'
+refuses 'MISE_DATA_DIR=$tmp/rc/mise npm install'
 check 'detour() { print -rn -- bun install }; npm install' '' 'detour: wrapper and binary out of sync, open a new shell' 1
 check 'mkdir gone && cd gone && rmdir ../gone && perl -e "alarm 5; exec @ARGV" detour npm install zod | tr "\0" .' 'npm.install.zod' '' 0
 
@@ -341,6 +365,20 @@ refuses 'npm run dev'
 
 at=foreign-parent-json/bun
 translates 'npm run dev' 'bun run dev'
+
+for at in foreign-.npmrc/pnpm foreign-pnpm-workspace.yaml/pnpm foreign-.pnpmfile.cjs/pnpm foreign-.npmrc/yarn logical-yarnrc; do
+  refuses 'npm run dev'
+done
+
+at=foreign-.npmrc/bun
+translates 'npm run dev' 'bun run dev'
+
+at=logical-npmrc
+refuses 'npm install'
+translates 'npm run dev' 'bun run dev'
+
+at=own-link-chain
+translates 'npm run dev' 'yarn run dev'
 
 at=empty-script
 refuses 'npm run dev'

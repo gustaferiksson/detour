@@ -18,6 +18,8 @@ print -rn -- "${(j: :)${(@qq)executed}}" > $STUB_LOG' > $tmp/stubs/$name
 done
 ln -s $commands[jq] $tmp/stubs/jq
 path=($tmp/stubs /usr/bin /bin)
+export HOME=$tmp/home
+unset NVM_DIR MISE_DATA_DIR
 source $root/detour.plugin.zsh
 export STUB_LOG=$tmp/executed
 

@@ -44,7 +44,7 @@ lockfile_pms=(
 
 typed= typed_command=() output_end=
 project_pm= detected_from= yarn_berry= package_json=
-intent= script= save_types=() packages=() forwarded_args=() translated=()
+intent= script= save_types=() packages=() forwarded_args=() translated=() ancestors=()
 
 main() {
   [[ $1 == init ]] && print_init $2
@@ -72,15 +72,16 @@ main() {
   [[ $typed == bun && ( $1 == -* || $1 == */* || -f $1 ) ]] && pass
 
   parse_$typed "$@"
+  collect_ancestors
   if [[ $intent == (install|frozen|add|remove|update) ]]; then
     [[ $typed == (npm|yarn) ]] || fail
     ignores_scripts && fail
   fi
   if [[ $project_pm == yarn ]]; then
     (( ${forwarded_args[(I)--use-yarnrc*]} )) && fail
-    has_foreign_ancestor .yarnrc .yarnrc.yml && fail
+    has_foreign_ancestor package.json .yarnrc .yarnrc.yml .npmrc && fail
   fi
-  [[ $project_pm == (yarn|pnpm) ]] && has_foreign_ancestor package.json && fail
+  [[ $project_pm == pnpm ]] && has_foreign_ancestor package.json .npmrc pnpm-workspace.yaml .pnpmfile.cjs .pnpmfile.mjs && fail
   translate
   announce
   print -rn -- "${(pj:\0:)translated}$output_end"
@@ -197,6 +198,7 @@ has_script() {
 ignores_scripts() {
   local -a files=($HOME/.npmrc $HOME/.yarnrc $HOME/.yarnrc.yml)
   (( $+commands[node] )) && files+=${commands[node]:h:h}/etc/npmrc
+  files+=(${NVM_DIR:-$HOME/.nvm}/versions/node/*/etc/npmrc(N) ${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs/node/*/etc/npmrc(N))
 
   local line
   for line in ${(f)"$(env)"}; do
@@ -208,11 +210,9 @@ ignores_scripts() {
     esac
   done
 
-  local dir=$PWD
-  while :; do
+  local dir
+  for dir in $ancestors; do
     files+=($dir/.npmrc $dir/.yarnrc $dir/.yarnrc.yml)
-    [[ $dir == / ]] && break
-    dir=${dir:h}
   done
 
   local file content
@@ -229,16 +229,40 @@ ignores_scripts() {
   return 1
 }
 
-# yarn reads its rc files, and corepack the packageManager field, from every parent directory
-has_foreign_ancestor() {
-  local dir=$PWD name
-  while :; do
-    for name; do
-      [[ -e $dir/$name || -L $dir/$name ]] && [[ ! -O $dir/$name ]] && return 0
+# yarn walks the physical path, everything else the logical one
+collect_ancestors() {
+  local start dir
+  for start in $PWD ${PWD:A}; do
+    dir=$start
+    while :; do
+      ancestors+=$dir
+      [[ $dir == / ]] && break
+      dir=${dir:h}
     done
-    [[ $dir == / ]] && return 1
-    dir=${dir:h}
   done
+  ancestors=(${(u)ancestors})
+}
+
+# yarn, pnpm and corepack read these from every parent directory
+has_foreign_ancestor() {
+  zmodload -F zsh/stat b:zstat
+  local dir name file hops
+  local -a stat
+  for dir in $ancestors; do
+    for name; do
+      file=$dir/$name
+      [[ -e $file || -L $file ]] || continue
+      hops=0
+      while [[ -L $file ]] && (( hops++ < 40 )); do
+        zstat -L -A stat +uid -- $file && (( stat[1] == EUID )) || return 0
+        zstat -L -A stat +link -- $file
+        [[ $stat[1] == /* ]] || stat[1]=${file:h}/$stat[1]
+        file=$stat[1]
+      done
+      [[ -O $file ]] || return 0
+    done
+  done
+  return 1
 }
 
 parse_npm() {
