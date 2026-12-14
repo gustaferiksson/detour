@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require TAP_GITHUB_TOKEN
+        env:
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TAP_GITHUB_TOKEN" ]; then
+            echo "::error::secret TAP_GITHUB_TOKEN is empty, refusing to release"
+            exit 1
+          fi
+
+      - name: Require the tag to be on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main, refusing to release"
+            exit 1
+          fi
+
+      - name: Test
+        run: zsh test/run.zsh
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+
+      - name: Bump Homebrew formula
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          URL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
+          SHA256="$(curl -fsSL "$URL" | shasum -a 256 | awk '{print $1}')"
+          for attempt in 1 2 3 4 5; do
+            rm -rf tap
+            git clone "https://x-access-token:${TAP_TOKEN}@github.com/gustaferiksson/homebrew-tap.git" tap
+            cd tap
+            sed -i '' -E "s|^  url \".*\"|  url \"$URL\"|" Formula/detour.rb
+            sed -i '' -E "s/^  sha256 \".*\"/  sha256 \"$SHA256\"/" Formula/detour.rb
+            grep -q "^  url \"$URL\"$" Formula/detour.rb
+            grep -q "^  sha256 \"$SHA256\"$" Formula/detour.rb
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "detour $VERSION"
+            if git push; then
+              exit 0
+            fi
+            cd ..
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::pushing the formula bump failed $attempt times"
+              exit 1
+            fi
+            sleep $((5 * 2 ** attempt))
+          done
