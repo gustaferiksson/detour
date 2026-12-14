@@ -1,4 +1,27 @@
 #!/usr/bin/env -S zsh -f
+if [[ $1 == init ]]; then
+  [[ $2 == zsh ]] || { print -ru2 -- 'usage: detour init zsh'; exit 2 }
+  cat <<'EOF'
+() {
+  local pm
+  for pm in npm npx bun bunx pnpm pnpx yarn; do
+    functions[$pm]='
+      emulate -L zsh
+      local out
+      out=$(detour $funcstack[1] "$@") || return
+      local -a cmd=("${(@0)out}")
+      if [[ $cmd[1] != bun* ]] && (( $+functions[nvm] && ! $+functions[nvm_version] )); then
+        nvm --version >/dev/null 2>&1
+        eval "$(detour init zsh)"
+      fi
+      command "${cmd[@]}"
+    '
+  done
+}
+EOF
+  exit 0
+fi
+
 setopt extended_glob
 
 typeset -A lock_pm=(

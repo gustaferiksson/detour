@@ -10,11 +10,11 @@ detour: npm → bun (bun.lock): bun add zod
 ## Install
 
 ```sh
-git clone https://github.com/gustaferiksson/detour ~/.detour
-echo 'source ~/.detour/detour.plugin.zsh' >> ~/.zshrc
+brew install gustaferiksson/tap/detour
+echo 'eval "$(detour init zsh)"' >> ~/.zshrc
 ```
 
-Works with zsh plugin managers too (`detour.plugin.zsh`). Source it after any lazy nvm setup so its wrappers win.
+Works with zsh plugin managers via `detour.plugin.zsh`. Put the line after any lazy nvm setup so its wrappers win.
 
 ## What translates
 

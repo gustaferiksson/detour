@@ -117,6 +117,8 @@ passes 'npm --version'
 passes 'npm'
 passes 'npx --version'
 check 'STUB_EXIT=3 npm install' 'bun install' '*' 3
+check 'p=$PATH; unset -f npm; eval "$(detour init zsh)"; [[ $PATH == $p ]] && npm install zod' 'bun add zod' '*' 0
+check 'detour init bash' '' 'usage: detour init zsh' 2
 
 at=npm
 translates 'bun run dev --port 3' 'npm run dev -- --port 3'
