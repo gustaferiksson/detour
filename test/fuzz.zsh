@@ -33,7 +33,7 @@ typeset -A first_words=(
   yarn 'install add remove run dlx upgrade outdated up why global list --frozen-lockfile --immutable'
 )
 package_names=(zod typescript @types/node zod@3 '@scope/pkg@^1.2.0' cowsay tsc vite ./local file:../x git+https://x.test/y.git)
-flag_tokens=(-D --save-dev -E --save-exact -O --save-optional -d --dev --exact --optional --frozen-lockfile --immutable -y --yes -g --global --location=global -h --help -v --version --silent -w --filter --cwd --bun --package -P --prod --port=3 - -zod --evil)
+flag_tokens=(-D --save-dev -E --save-exact -O --save-optional -d --dev --exact --optional --frozen-lockfile --immutable -y --yes -g --global --location=global -h --help -v --version --silent -w --filter --cwd --bun --package -P --prod --port=3 - -zod --evil --use-yarnrc --use-yarnrc=x)
 dashdash=(--)
 odd_tokens=('' 'two words' ' lead' "it's" 'say "hi"' $'\x60x\x60' '*' 'pkg*' '[ab]' '?' zöd 日本 🎉 $'a\tb' $'a\nb' $'x\n' $'\e[31mred')
 script_names=(dev test start build why list global link x lint 'my script' zöd -x)
@@ -46,12 +46,15 @@ package_managers=(
   '"packageManager": "npm@10.2.0"' npm
   '"packageManager": "bun@1.1.0"' bun
   '"packageManager": "pnpm@9.1.0+sha512.abc"' pnpm
-  '"packageManager": "pnpm"' pnpm
+  '"packageManager": "pnpm"' !
   '"packageManager": "yarn@1.22.19"' yarn
   '"packageManager": "yarn@4.5.0"' yarn
-  '"packageManager": "deno@1.0.0"' ''
-  '"packageManager": ""' ''
-  '"packageManager": 42' ''
+  '"packageManager": "yarn@https://x.test/y.tgz"' !
+  '"packageManag\u0065r": "pnpm@9.1.0"' pnpm
+  '"packageManag\u0065r": "yarn@file:y.tgz"' !
+  '"packageManager": "deno@1.0.0"' !
+  '"packageManager": ""' !
+  '"packageManager": 42' !
   '"engines": {"packageManager": "pnpm@9"}' ''
 )
 consumed_flags=(-- -D --save-dev -E --save-exact -O --save-optional -d --dev --exact --optional --frozen-lockfile --immutable -y --yes)
@@ -73,7 +76,10 @@ build_fixture() {
   cd $tmp
   rm -rf $tmp/w
   mkdir -p $tmp/w/a/b
-  fixture=() level_pm=() level_locks=() level_json=() level_scripts=()
+  fixture=() level_pm=() level_locks=() level_json=() level_scripts=() level_ignore=() level_foreign_yarnrc=()
+  unset npm_config_ignore_scripts
+  pick 0 0 0 0 0 0 0 0 0 1
+  (( REPLY )) && export npm_config_ignore_scripts=true && fixture+=(npm_config_ignore_scripts=true)
   pick 1 2 3 4 5 6 7 8 9 10
   local none=$(( REPLY == 1 ))
   local level dir pair lockfile json name
@@ -81,7 +87,7 @@ build_fixture() {
 
   for level in 1 2 3; do
     dir=$tmp/w${${:-/a/b}[1,(level - 1) * 2]}
-    level_pm[level]= level_locks[level]= level_json[level]= level_scripts[level]=
+    level_pm[level]= level_locks[level]= level_json[level]= level_scripts[level]= level_ignore[level]= level_foreign_yarnrc[level]=
     (( none )) && continue
 
     pick 0 1
@@ -117,6 +123,12 @@ build_fixture() {
     pick 0 0 0 1
     (( REPLY )) && : > $dir/.yarnrc.yml && fixture+=(${dir#$tmp/}/.yarnrc.yml)
 
+    pick 0 0 0 0 0 1
+    (( REPLY )) && print -r -- 'ignore-scripts=true' > $dir/.npmrc && level_ignore[level]=1 && fixture+=(${dir#$tmp/}/.npmrc)
+
+    pick 0 0 0 0 0 1
+    (( REPLY )) && ln -s /etc/hosts $dir/.yarnrc && level_foreign_yarnrc[level]=1 && fixture+=("${dir#$tmp/}/.yarnrc -> /etc/hosts")
+
     pick 0 0 1
     (( REPLY )) || continue
     pick $bin_names
@@ -130,6 +142,8 @@ build_fixture() {
   pick 1 2 3
   cwd_level=$REPLY
   cwd=$tmp/w${${:-/a/b}[1,(cwd_level - 1) * 2]}
+  ignores_scripts=${npm_config_ignore_scripts:+1}${(j::)level_ignore[1,cwd_level]}
+  foreign_yarnrc=${(j::)level_foreign_yarnrc[1,cwd_level]}
 
   project_pm= project_scripts=()
   for (( level = cwd_level; level >= 1; level-- )); do
@@ -139,6 +153,7 @@ build_fixture() {
   done
   (( level )) || return
 
+  (( ${${level_pm[1,cwd_level]}[(Ie)!]} )) && return
   local -a pms
   for (( level = cwd_level; level >= 1; level-- )); do
     [[ -n $level_pm[level] ]] && { project_pm=$level_pm[level]; break }
@@ -221,7 +236,10 @@ check_translation() {
   [[ $executed[1] == $project_pm && $executed[1] != $typed ]] || violate wrong_package_manager
   [[ $err != *'detour: no faithful'* ]] || violate notice_and_refusal
   [[ $rest[1] != run ]] || (( $project_scripts[(Ie)$rest[2]] )) || violate run_without_script
-  [[ $typed == (bun|pnpm) && $executed[1] == (npm|yarn) && $rest[1] != run ]] && violate script_blocking_weakened
+  [[ $typed == (bun|pnpm) && $rest[1] != run ]] && violate install_family_from_bun_pnpm
+  [[ -n $ignores_scripts && $rest[1] != run ]] && violate install_family_ignoring_ignore_scripts
+  [[ $executed[1] == yarn && -n $foreign_yarnrc ]] && violate yarn_with_foreign_yarnrc
+  [[ $executed[1] == yarn ]] && (( ${rest[(I)--use-yarnrc*]} )) && violate yarn_with_use_yarnrc
   [[ $rest[1] != outdated ]] || violate outdated_translated
 
   local line=${err%$'\n'}

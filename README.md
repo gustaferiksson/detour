@@ -33,6 +33,6 @@ Shorthands like `bun dev` or `pnpm dev` count as a script run when `dev` is a sc
 
 Everything else passes through untouched: matching package managers, no project, global installs, registry and account commands, exec commands (`npx`, `bunx`, `pnpx`, `npm exec`, `bun x`, `pnpm dlx`, `yarn dlx`), and bun as a runtime (`bun file.ts`, `bun test`, `bun build`).
 
-A project command with no faithful equivalent (an unknown flag, `npm link`, `outdated`, a script that doesn't exist) prints an error and runs nothing. So do bun and pnpm install, add, remove and update in npm or yarn repos: those would run dependency install scripts that bun and pnpm block by default.
+A project command with no faithful equivalent (an unknown flag, `npm link`, `outdated`, a script that doesn't exist) prints an error and runs nothing. Install, add, remove and update only translate when you typed npm or yarn and have no ignore-scripts setting.
 
 To skip detour once, use `command npm ...`.

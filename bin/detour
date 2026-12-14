@@ -23,6 +23,8 @@ pnpm_commands=(
   access adduser bugs deprecate dist-tag docs edit find home info issues login logout owner ping
   prefix profile pkg repo s se search set-script show star stars team token unpublish unstar v
   version view whoami xmas
+  change lane fund sbom undeprecate stage peers pipeline runtime rt shim pack-app catalog
+  permissions approve with ss licences dist-tags owners pm
 )
 yarn_commands=(
   access add audit autoclean bin cache check config constraints create dedupe dlx exec explain
@@ -70,8 +72,14 @@ main() {
   [[ $typed == bun && ( $1 == -* || $1 == */* || -f $1 ) ]] && pass
 
   parse_$typed "$@"
-  # bun and pnpm block dependency install scripts by default, npm and yarn run them
-  [[ $typed == (bun|pnpm) && $project_pm == (npm|yarn) && $intent == (install|frozen|add|remove|update) ]] && fail
+  if [[ $intent == (install|frozen|add|remove|update) ]]; then
+    [[ $typed == (npm|yarn) ]] || fail
+    ignores_scripts && fail
+  fi
+  if [[ $project_pm == yarn ]]; then
+    (( ${forwarded_args[(I)--use-yarnrc*]} )) && fail
+    has_foreign_yarnrc && fail
+  fi
   translate
   announce
   print -rn -- "${(pj:\0:)translated}$output_end"
@@ -97,6 +105,10 @@ detour_run() {
   emulate -L zsh
   local output
   output=$(DETOUR_NUL_TERMINATED=1 detour "$@") || return
+  if [[ $output != *$'\0' ]]; then
+    print -ru2 -- 'detour: wrapper and binary out of sync, open a new shell'
+    return 1
+  fi
   local -a translated=("${(@0)output}")
   translated[-1]=()
   # a lazy nvm shim unsets these wrappers when it loads, so load it now and wrap again
@@ -118,6 +130,7 @@ EOF
 }
 
 detect_project_pm() {
+  [[ $PWD == /* && -d $PWD ]] || return 1
   local dir=$PWD stop=/
   [[ -n $HOME && $PWD == $HOME(|/*) ]] && stop=${HOME:h}
   local -a dirs=()
@@ -129,28 +142,31 @@ detect_project_pm() {
   [[ -n $package_json ]] || return 1
 
   for dir in $dirs; do
-    read_package_manager $dir && return 0
-    read_lockfile $dir && return 0
+    read_package_manager $dir
+    [[ -n $project_pm ]] || read_lockfile $dir
   done
-  return 1
+  [[ -n $project_pm ]]
 }
 
 read_package_manager() {
   local file=$1/package.json
-  [[ -f $file && -O $file ]] || return 1
-  [[ $(<$file) == *'"packageManager"'* ]] || return 1
-  (( $+commands[jq] )) || return 1
+  [[ -f $file && -O $file ]] || return
+  [[ $(<$file) == *(packageManager|\\u)* ]] || return
+  (( $+commands[jq] )) || pass
 
-  local spec=$(jq -r '.packageManager // empty' $file 2>/dev/null)
-  local name=${spec%%@*}
+  local spec
+  spec=$(jq -c 'if has("packageManager") then .packageManager else empty end' $file 2>/dev/null) || pass
+  [[ -n $spec ]] || return
+  # corepack fetches anything else, URLs included
+  [[ $spec == \"(npm|bun|pnpm|yarn)@[0-9]*\" ]] || pass
+  spec=${spec:1:-1}
   local version=${spec#*@}
-  local major=${version%%.*}
-  [[ $name == (npm|bun|pnpm|yarn) ]] || return 1
+  [[ $version == *[^0-9A-Za-z.+-]* ]] && pass
+  [[ -z $project_pm ]] || return
 
-  project_pm=$name
+  project_pm=${spec%%@*}
   detected_from=packageManager
-  [[ $name == yarn && $major == <2-> ]] && yarn_berry=1
-  return 0
+  [[ $project_pm == yarn && ${version%%.*} == <2-> ]] && yarn_berry=1
 }
 
 read_lockfile() {
@@ -174,7 +190,48 @@ has_script() {
   local name=$1
   [[ -n $package_json && -n $name ]] || return 1
   (( $+commands[jq] )) || return 1
-  jq -e --arg name $name '.scripts[$name] | type == "string"' $package_json >/dev/null 2>&1
+  jq -e --arg name $name '.scripts[$name] | type == "string" and length > 0' $package_json >/dev/null 2>&1
+}
+
+ignores_scripts() {
+  local -a files=($HOME/.npmrc $HOME/.yarnrc)
+  (( $+commands[node] )) && files+=${commands[node]:h:h}/etc/npmrc
+
+  local line
+  for line in ${(f)"$(env)"}; do
+    case ${(L)line%%=*} in
+      npm_config_ignore[-_]scripts|yarn_ignore_scripts) return 0 ;;
+      npm_config_userconfig|npm_config_globalconfig) files+=${line#*=} ;;
+      npm_config_prefix) files+=${line#*=}/etc/npmrc ;;
+    esac
+  done
+
+  local dir=$PWD
+  while :; do
+    files+=($dir/.npmrc $dir/.yarnrc)
+    [[ $dir == / ]] && break
+    dir=${dir:h}
+  done
+
+  local file
+  for file in $files; do
+    [[ -f $file ]] || continue
+    [[ -r $file ]] || return 0
+    [[ ${(L)"$(<$file)"} == *ignore[-_]scripts* ]] && return 0
+  done
+  return 1
+}
+
+# yarn reads .yarnrc and .yarnrc.yml from every parent directory
+has_foreign_yarnrc() {
+  local dir=$PWD file
+  while :; do
+    for file in $dir/.yarnrc $dir/.yarnrc.yml; do
+      [[ -e $file || -L $file ]] && [[ ! -O $file ]] && return 0
+    done
+    [[ $dir == / ]] && return 1
+    dir=${dir:h}
+  done
 }
 
 parse_npm() {
