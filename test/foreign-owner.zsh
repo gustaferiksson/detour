@@ -38,15 +38,15 @@ fixture() {
 
 fixture foreign-link 'yarn (yarn.lock)' yarn.lock
 ln -s $tmp/own-target $tmp/foreign-link/.yarnrc
-sudo chown -h root $tmp/foreign-link/.yarnrc
+sudo /usr/sbin/chown -h root $tmp/foreign-link/.yarnrc
 
 fixture foreign-middle-link 'yarn (yarn.lock)' yarn.lock
 ln -s $tmp/own-target $tmp/foreign-middle-link/hop
 ln -s $tmp/foreign-middle-link/hop $tmp/foreign-middle-link/.yarnrc
-sudo chown -h root $tmp/foreign-middle-link/hop
+sudo /usr/sbin/chown -h root $tmp/foreign-middle-link/hop
 
 fixture foreign-lockfile '' bun.lock
-sudo chown root $tmp/foreign-lockfile/bun.lock
+sudo /usr/sbin/chown root $tmp/foreign-lockfile/bun.lock
 
 typeset -A refused_by=(
   .yarnrc yarn
@@ -60,15 +60,15 @@ for name in ${(k)refused_by}; do
   fixture above-$name/pnpm 'pnpm (pnpm-lock.yaml)' pnpm-lock.yaml
   fixture above-$name/bun 'bun (bun.lock)' bun.lock
   : > $tmp/above-$name/$name
-  sudo chown root $tmp/above-$name/$name
+  sudo /usr/sbin/chown root $tmp/above-$name/$name
 done
 
 fixture foreign-dir/project 'yarn (yarn.lock)' yarn.lock
-sudo chown root $tmp/foreign-dir
+sudo /usr/sbin/chown root $tmp/foreign-dir
 
 fixture foreign-dir-project '' bun.lock
 mkdir $tmp/foreign-dir-project/sub
-sudo chown root $tmp/foreign-dir-project
+sudo /usr/sbin/chown root $tmp/foreign-dir-project
 
 passed=0 failed=0
 at=
