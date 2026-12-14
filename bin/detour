@@ -8,7 +8,29 @@ agnostic_commands=(
   config c get set cache store env setup self-update completion completions
   init create npm
 )
-bun_runtime_commands=(test build compile repl exec check lint fmt upgrade discord feedback)
+bun_commands=(
+  init build bun discord upgrade completions getcompletes link unlink x repl i install ci c create
+  test pm add a update up patch patch-commit r remove rm uninstall run help exec outdated publish
+  audit check lint fmt info dedupe prune deploy cloud config use auth login logout whoami list why
+)
+pnpm_commands=(
+  add approve-builds audit bin cache cat-file cat-index ci clean-install ic install-clean completion
+  completion-server config c create dedupe deploy dlx doctor env exec fetch find-hash get help
+  ignored-builds import init install i install-test it licenses link ln list ls ll la outdated pack
+  patch patch-commit patch-remove prune publish rebuild rb recursive multi m remove uninstall rm un
+  uni restart root run run-script self-update server set setup store unlink dislink update up
+  upgrade why
+  access adduser bugs deprecate dist-tag docs edit find home info issues login logout owner ping
+  prefix profile pkg repo s se search set-script show star stars team token unpublish unstar v
+  version view whoami xmas
+)
+yarn_commands=(
+  access add audit autoclean bin cache check config constraints create dedupe dlx exec explain
+  generate-lock-entry generateLockEntry global help import info init install licenses link list
+  lockfile login logout node npm outdated owner pack patch patch-commit plugin policies prune
+  publish rebuild remove run search set stage tag team unlink unplug up upgrade
+  upgrade-interactive upgradeInteractive version versions why workspace workspaces
+)
 lockfile_pms=(
   bun.lock bun
   bun.lockb bun
@@ -18,61 +40,50 @@ lockfile_pms=(
   yarn.lock yarn
 )
 
-typed= typed_pm= exec_verb= typed_command=()
+typed= typed_command=() output_end=
 project_pm= detected_from= yarn_berry= package_json=
 intent= script= save_types=() packages=() forwarded_args=() translated=()
 
 main() {
   [[ $1 == init ]] && print_init $2
+  [[ $DETOUR_NUL_TERMINATED == 1 ]] && output_end=$'\0'
 
   typed_command=("$@")
   typed=$1
   shift
   case $typed in
-    npm) typed_pm=npm ;;
-    npx) typed_pm=npm exec_verb=exec ;;
-    bun) typed_pm=bun ;;
-    bunx) typed_pm=bun exec_verb=x ;;
-    pnpm) typed_pm=pnpm ;;
-    pnpx) typed_pm=pnpm exec_verb=dlx ;;
-    yarn) typed_pm=yarn ;;
+    npx|bunx|pnpx) pass ;;
+    npm|bun|pnpm|yarn) ;;
     *) print -ru2 -- 'usage: detour init zsh'; exit 2 ;;
   esac
+  [[ $typed:$1 == (npm:(exec|x)|bun:x|(pnpm|yarn):dlx) ]] && pass
 
   detect_project_pm || pass
-  [[ $project_pm == $typed_pm ]] && pass
+  [[ $project_pm == $typed ]] && pass
 
   if (( ! $# )); then
     [[ $typed == yarn ]] || pass
     set -- install
   fi
   (( ${argv[(I)(-g|--global|--location=global)]} )) && pass
-
-  if [[ -n $exec_verb ]]; then
-    [[ $1 == (-v|--version|-h|--help) ]] && pass
-    set -- $exec_verb "$@"
-  fi
-
   (( $agnostic_commands[(Ie)$1] )) && pass
-  if [[ $typed == bun ]]; then
-    (( $bun_runtime_commands[(Ie)$1] )) && pass
-    [[ $1 == -* || $1 == */* || -f $1 ]] && pass
-  fi
+  [[ $typed == bun && ( $1 == -* || $1 == */* || -f $1 ) ]] && pass
 
-  parse_$typed_pm "$@"
-  [[ $intent == exec ]] && refuse_shadowed_exec
+  parse_$typed "$@"
+  # bun and pnpm block dependency install scripts by default, npm and yarn run them
+  [[ $typed == (bun|pnpm) && $project_pm == (npm|yarn) && $intent == (install|frozen|add|remove|update) ]] && fail
   translate
   announce
-  print -rn -- "${(pj:\0:)translated}"
+  print -rn -- "${(pj:\0:)translated}$output_end"
 }
 
 pass() {
-  print -rn -- "${(pj:\0:)typed_command}"
+  print -rn -- "${(pj:\0:)typed_command}$output_end"
   exit 0
 }
 
 fail() {
-  local shown=${(j: :)${(@q-)typed_command}}
+  local shown=${(j: :)${(@q+)typed_command}}
   local message="detour: no faithful $project_pm equivalent ($detected_from) for: $shown. Bypass with: command $shown"
   [[ -t 2 ]] && message=$'\e[31m'$message$'\e[0m'
   print -ru2 -- $message
@@ -85,8 +96,9 @@ print_init() {
 detour_run() {
   emulate -L zsh
   local output
-  output=$(detour "$@") || return
+  output=$(DETOUR_NUL_TERMINATED=1 detour "$@") || return
   local -a translated=("${(@0)output}")
+  translated[-1]=()
   # a lazy nvm shim unsets these wrappers when it loads, so load it now and wrap again
   if [[ $translated[1] != bun* ]] && (( $+functions[nvm] && ! $+functions[nvm_version] )); then
     nvm --version >/dev/null 2>&1
@@ -106,20 +118,26 @@ EOF
 }
 
 detect_project_pm() {
-  local dir=$PWD
-  while true; do
-    if [[ -f $dir/package.json ]]; then
-      [[ -z $package_json ]] && package_json=$dir/package.json
-      read_package_manager $dir && return 0
-    fi
-    read_lockfile $dir && return 0
-    [[ $dir == / ]] && return 1
+  local dir=$PWD stop=/
+  [[ -n $HOME && $PWD == $HOME(|/*) ]] && stop=${HOME:h}
+  local -a dirs=()
+  until [[ $dir == ($stop|/) || ! -O $dir ]]; do
+    dirs+=$dir
+    [[ -z $package_json && -f $dir/package.json && -O $dir/package.json ]] && package_json=$dir/package.json
     dir=${dir:h}
   done
+  [[ -n $package_json ]] || return 1
+
+  for dir in $dirs; do
+    read_package_manager $dir && return 0
+    read_lockfile $dir && return 0
+  done
+  return 1
 }
 
 read_package_manager() {
   local file=$1/package.json
+  [[ -f $file && -O $file ]] || return 1
   [[ $(<$file) == *'"packageManager"'* ]] || return 1
   (( $+commands[jq] )) || return 1
 
@@ -138,7 +156,7 @@ read_package_manager() {
 read_lockfile() {
   local dir=$1 lockfile pm
   for lockfile pm in $lockfile_pms; do
-    [[ -e $dir/$lockfile ]] || continue
+    [[ -e $dir/$lockfile && -O $dir/$lockfile ]] || continue
     if [[ -z $project_pm ]]; then
       project_pm=$pm
       detected_from=$lockfile
@@ -148,7 +166,7 @@ read_lockfile() {
   done
   [[ -n $project_pm ]] || return 1
 
-  [[ $project_pm == yarn && -f $dir/.yarnrc.yml ]] && yarn_berry=1
+  [[ $project_pm == yarn && -f $dir/.yarnrc.yml && -O $dir/.yarnrc.yml ]] && yarn_berry=1
   return 0
 }
 
@@ -169,9 +187,7 @@ parse_npm() {
     run|run-script) parse_run "$@" ;;
     test|t|tst) parse_run test "$@" ;;
     start|stop|restart) parse_run $sub "$@" ;;
-    exec|x) parse_exec "$@" ;;
     update|up|upgrade) parse_packages update "$@" ;;
-    outdated) parse_packages outdated "$@" ;;
     *) fail ;;
   esac
 }
@@ -183,17 +199,16 @@ parse_bun() {
     install|i) parse_install install "$@" ;;
     ci) (( $# )) && fail; intent=frozen ;;
     add|a) parse_install add "$@" ;;
-    remove|rm|r) parse_packages remove "$@" ;;
+    remove|rm|r|uninstall) parse_packages remove "$@" ;;
     run)
       [[ -e $1 ]] && pass
       has_script $1 || pass
       parse_run "$@"
       ;;
-    x) parse_exec "$@" ;;
     update|up) parse_packages update "$@" ;;
-    outdated) parse_packages outdated "$@" ;;
-    link|unlink|pm|why|audit|dedupe|prune|patch|patch-commit) fail ;;
+    link|unlink|pm|list|why|audit|outdated|dedupe|prune|patch|patch-commit) fail ;;
     *)
+      (( $bun_commands[(Ie)$sub] )) && pass
       has_script $sub || pass
       parse_run $sub "$@"
       ;;
@@ -206,16 +221,12 @@ parse_pnpm() {
   case $sub in
     install|i) parse_install install "$@" ;;
     add) parse_install add "$@" ;;
-    remove|rm|uninstall|un) parse_packages remove "$@" ;;
+    remove|rm|uninstall|un|uni) parse_packages remove "$@" ;;
     run|run-script) parse_run "$@" ;;
     test|t|tst) parse_run test "$@" ;;
-    dlx) parse_exec "$@" ;;
     update|up|upgrade) parse_packages update "$@" ;;
-    outdated) parse_packages outdated "$@" ;;
-    approve-builds|audit|bin|cat-file|cat-index|dedupe|deploy|dislink|exec|fetch|find-hash) fail ;;
-    ignored-builds|import|install-test|it|la|licenses|link|list|ll|ln|ls|m|multi) fail ;;
-    patch|patch-commit|patch-remove|prune|rb|rebuild|recursive|root|server|unlink|why) fail ;;
     *)
+      (( $pnpm_commands[(Ie)$sub] )) && fail
       has_script $sub || fail
       parse_run $sub "$@"
       ;;
@@ -231,13 +242,9 @@ parse_yarn() {
     add) parse_install add "$@" ;;
     remove) parse_packages remove "$@" ;;
     run) parse_run "$@" ;;
-    dlx) parse_exec "$@" ;;
     upgrade) parse_packages update "$@" ;;
-    outdated) parse_packages outdated "$@" ;;
-    autoclean|bin|check|constraints|dedupe|exec|explain|generate-lock-entry|global|import) fail ;;
-    licenses|link|list|node|patch|patch-commit|plugin|policies|rebuild|stage|tag|team) fail ;;
-    unlink|unplug|up|upgrade-interactive|versions|why|workspace|workspaces) fail ;;
     *)
+      (( $yarn_commands[(Ie)$sub] )) && fail
       has_script $sub || fail
       parse_run $sub "$@"
       ;;
@@ -248,7 +255,7 @@ parse_install() {
   local verb=$1 frozen= arg
   shift
   for arg; do
-    case $typed_pm:$arg in
+    case $typed:$arg in
       (npm|pnpm):(-D|--save-dev)|bun:(-d|-D|--dev)|yarn:(-D|--dev)) save_types+=dev ;;
       (npm|pnpm):(-E|--save-exact)|(bun|yarn):(-E|--exact)) save_types+=exact ;;
       (npm|pnpm):(-O|--save-optional)|bun:--optional|yarn:(-O|--optional)) save_types+=optional ;;
@@ -260,7 +267,7 @@ parse_install() {
 
   if (( $#packages )); then
     [[ -n $frozen ]] && fail
-    [[ $verb == install && $typed_pm == yarn ]] && fail
+    [[ $verb == install && $typed == yarn ]] && fail
     intent=add
     return
   fi
@@ -281,11 +288,12 @@ parse_packages() {
 
 parse_run() {
   [[ -z $1 || $1 == -* ]] && fail
+  has_script $1 || fail
   script=$1
   shift
   intent=run
 
-  if [[ $typed_pm != npm ]]; then
+  if [[ $typed != npm ]]; then
     [[ $1 == -- ]] && shift
     forwarded_args=("$@")
     return
@@ -297,40 +305,6 @@ parse_run() {
   local -a after=("${(@)argv[dashdash+1,-1]}")
   (( ${before[(I)-*]} )) && fail
   forwarded_args=("${before[@]}" "${after[@]}")
-}
-
-parse_exec() {
-  local dashdash=
-  while [[ $1 == -* ]]; do
-    case $typed_pm:$1 in
-      npm:(-y|--yes)) shift ;;
-      *:--) dashdash=1; shift; break ;;
-      *) fail ;;
-    esac
-  done
-  [[ -n $1 ]] || fail
-
-  # npm exec without -- reads flags after the package name as its own, npx does not
-  [[ $typed == npm && -z $dashdash ]] && (( ${argv[2,-1][(I)-*]} )) && fail
-  intent=exec
-  forwarded_args=("$@")
-}
-
-refuse_shadowed_exec() {
-  [[ $typed_pm == (npm|bun) && $project_pm == (npm|bun) ]] && return
-  [[ $typed_pm == (pnpm|yarn) && $project_pm == (pnpm|yarn) ]] && return
-
-  local spec=$forwarded_args[1]
-  local name=${spec%@*}
-  [[ -n $name ]] || name=$spec
-
-  # npx and bunx prefer a local install, pnpm dlx and yarn dlx always fetch from the registry
-  local dir=$PWD
-  while true; do
-    [[ -e $dir/node_modules/$name || -e $dir/node_modules/.bin/${name:t} ]] && fail
-    [[ $dir == / ]] && return
-    dir=${dir:h}
-  done
 }
 
 translate() {
@@ -359,19 +333,14 @@ translate() {
       (( $#forwarded_args )) && translated+=(-- "${forwarded_args[@]}")
       ;;
     run:*) translated=($project_pm run $script "${forwarded_args[@]}") ;;
-    exec:npm) translated=(npx "${forwarded_args[@]}") ;;
-    exec:bun) translated=(bunx "${forwarded_args[@]}") ;;
-    exec:pnpm) translated=(pnpm dlx "${forwarded_args[@]}") ;;
-    exec:berry) translated=(yarn dlx "${forwarded_args[@]}") ;;
     update:(npm|bun|pnpm)) translated=($project_pm update "${packages[@]}") ;;
     update:yarn) translated=(yarn upgrade "${packages[@]}") ;;
-    outdated:(npm|bun|pnpm|yarn)) translated=($project_pm outdated "${packages[@]}") ;;
     *) fail ;;
   esac
 }
 
 announce() {
-  local message="detour: $typed → $project_pm ($detected_from): ${(j: :)${(@q-)translated}}"
+  local message="detour: $typed → $project_pm ($detected_from): ${(j: :)${(@q+)translated}}"
   [[ -t 2 ]] && message=$'\e[2;33m'$message$'\e[0m'
   print -ru2 -- $message
 }

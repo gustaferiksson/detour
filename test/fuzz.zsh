@@ -23,7 +23,6 @@ export STUB_LOG=$tmp/executed
 
 typed_pms=(npm npx bun bunx pnpm pnpx yarn)
 usage_words=(node deno NPM corepack '')
-typeset -A exec_form=(npm npx bun bunx pnpm pnpm yarn yarn)
 typeset -A first_words=(
   npm 'install i in add ci clean-install ic install-clean uninstall un remove rm r run run-script test t tst start stop restart exec x update up upgrade outdated link audit view whoami init'
   npx '-y --yes -- --bun --package cowsay tsc zod'
@@ -74,30 +73,34 @@ build_fixture() {
   cd $tmp
   rm -rf $tmp/w
   mkdir -p $tmp/w/a/b
-  fixture=() level_pm=() level_locks=()
+  fixture=() level_pm=() level_locks=() level_json=() level_scripts=()
   pick 1 2 3 4 5 6 7 8 9 10
   local none=$(( REPLY == 1 ))
   local level dir pair lockfile json name
-  local -a parts scripts locks
+  local -a parts scripts names locks
 
   for level in 1 2 3; do
     dir=$tmp/w${${:-/a/b}[1,(level - 1) * 2]}
-    level_pm[level]= level_locks[level]=
+    level_pm[level]= level_locks[level]= level_json[level]= level_scripts[level]=
     (( none )) && continue
 
     pick 0 1
     if (( REPLY )); then
       pick {0..$(( $#package_managers / 2 - 1 ))}
       pair=$REPLY
-      scripts=()
+      scripts=() names=()
       for name in $script_names; do
         pick 0 0 1
-        (( REPLY )) && scripts+=("\"$name\": \"x\"")
+        (( REPLY )) || continue
+        scripts+=("\"$name\": \"x\"")
+        names+=($name)
       done
       parts=(${package_managers[pair * 2 + 1]} "\"scripts\": {${(j:, :)scripts}}")
       json="{${(j:, :)${(@)parts:#}}}"
       print -r -- $json > $dir/package.json
       level_pm[level]=${package_managers[pair * 2 + 2]}
+      level_json[level]=1
+      level_scripts[level]=${(pj:\0:)names}
       fixture+=("${dir#$tmp/}/package.json $json")
     fi
 
@@ -128,7 +131,14 @@ build_fixture() {
   cwd_level=$REPLY
   cwd=$tmp/w${${:-/a/b}[1,(cwd_level - 1) * 2]}
 
-  project_pm=
+  project_pm= project_scripts=()
+  for (( level = cwd_level; level >= 1; level-- )); do
+    (( level_json[level] )) || continue
+    project_scripts=("${(@0)level_scripts[level]}")
+    break
+  done
+  (( level )) || return
+
   local -a pms
   for (( level = cwd_level; level >= 1; level-- )); do
     [[ -n $level_pm[level] ]] && { project_pm=$level_pm[level]; break }
@@ -208,14 +218,15 @@ check_passthrough() {
 check_translation() {
   local -a rest=("${(@)executed[2,-1]}")
   [[ -n $project_pm ]] || violate translated_without_project
-  [[ $executed[1] == ($project_pm|$exec_form[$project_pm]) && $executed[1] != $typed ]] || violate wrong_package_manager
+  [[ $executed[1] == $project_pm && $executed[1] != $typed ]] || violate wrong_package_manager
   [[ $err != *'detour: no faithful'* ]] || violate notice_and_refusal
+  [[ $rest[1] != run ]] || (( $project_scripts[(Ie)$rest[2]] )) || violate run_without_script
+  [[ $typed == (bun|pnpm) && $executed[1] == (npm|yarn) && $rest[1] != run ]] && violate script_blocking_weakened
+  [[ $rest[1] != outdated ]] || violate outdated_translated
 
   local line=${err%$'\n'}
-  local control_issue=
-  [[ "$args[*]" == *[$'\1'-$'\37'$'\177']* ]] && control_issue=known_issue_raw_control_in_notice
-  [[ $err == *$'\n' && $line != *$'\n'* ]] || violate ${control_issue:-notice_not_one_line}
-  [[ ${line//$'\e['[0-9;]#m/} != *[$'\1'-$'\37'$'\177']* ]] || violate ${control_issue:-notice_control_characters}
+  [[ $err == *$'\n' && $line != *$'\n'* ]] || violate notice_not_one_line
+  [[ ${line//$'\e['[0-9;]#m/} != *[$'\1'-$'\37'$'\177']* ]] || violate notice_control_characters
 
   local -a user_tokens=("$args[@]")
   [[ $typed == (npm|bun|pnpm|yarn) ]] && shift user_tokens 2> /dev/null
@@ -230,13 +241,11 @@ check_translation() {
   done
 
   local target=0
-  [[ $executed[1] == (npx|bunx) ]] && target=1
-  [[ $rest[1] == run || ( $executed[1] == (pnpm|yarn) && $rest[1] == dlx ) ]] && target=2
+  [[ $rest[1] == run ]] && target=2
   for (( index = 1; index <= $#rest; index++ )); do
     [[ $rest[index] == -* ]] || continue
     (( target && index > target )) && continue
     (( $generated_flags[(Ie)$rest[index]] )) && continue
-    (( index == target )) && { violate known_issue_exec_target_flag; break }
     violate flag_leaked
     break
   done
@@ -246,18 +255,17 @@ check_wrapper() {
   (( wrc == rc )) || violate wrapper_exit
   [[ $werr == $err ]] || violate wrapper_stderr
   (( rc == 0 )) || return
-  [[ $mapfile[$STUB_LOG] == "${(j: :)${(@qq)executed}}" ]] && return
-  if [[ $executed[-1] == *$'\n' ]]; then
-    violate known_issue_wrapper_trailing_newline
-  else
-    violate wrapper_byte_exact
-  fi
+  [[ $mapfile[$STUB_LOG] == "${(j: :)${(@qq)executed}}" ]] || violate wrapper_byte_exact
 }
 
 check_case() {
   if (( ! $typed_pms[(Ie)$typed] )); then
     check_usage
     return
+  fi
+
+  if [[ $typed == (npx|bunx|pnpx) || $typed:$args[1] == (npm:(exec|x)|bun:x|(pnpm|yarn):dlx) ]]; then
+    (( rc == 0 )) && [[ -z $err ]] || violate exec_not_passed
   fi
 
   if (( rc == 1 )); then
@@ -284,10 +292,8 @@ for (( i = 1; i <= iterations; i++ )); do
   check_case
 done
 
-failed=0
 for name in ${(ok)violations}; do
   print -r -- "$name: $violations[$name] cases, shortest: $shortest[$name]"
-  [[ $name == known_issue_* ]] || failed=1
 done
 printf 'fuzz: %d iterations from FUZZ_SEED=%d in %.1fs\n' $iterations $first_seed $(( EPOCHREALTIME - started ))
-(( ! failed ))
+(( ! $#violations ))

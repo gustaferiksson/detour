@@ -27,14 +27,12 @@ The project's package manager comes from `packageManager` in package.json, else 
 | add (`-D`, `-E`, `-O`) | `npm install <pkg>` | `bun add <pkg>` | `pnpm add <pkg>` | `yarn add <pkg>` |
 | remove | `npm uninstall` | `bun remove` | `pnpm remove` | `yarn remove` |
 | run script | `npm run <s> -- <args>` | `bun run <s> <args>` | `pnpm run <s> <args>` | `yarn run <s> <args>` |
-| exec | `npx` | `bunx` | `pnpm dlx` | `yarn dlx` (berry) |
 | update | `npm update` | `bun update` | `pnpm update` | `yarn upgrade` (classic) |
-| outdated | `npm outdated` | `bun outdated` | `pnpm outdated` | `yarn outdated` (classic) |
 
-Shorthands like `bun dev` or `pnpm dev` count as a script run when `dev` is a script; `npm test` becomes `bun run test`, never bun's test runner.
+Shorthands like `bun dev` or `pnpm dev` count as a script run when `dev` is a script and not a built-in command; `npm test` becomes `bun run test`, never bun's test runner.
 
-Everything else passes through untouched: matching package managers, no project, global installs, registry and account commands, and bun as a runtime (`bun file.ts`, `bun test`, `bun build`).
+Everything else passes through untouched: matching package managers, no project, global installs, registry and account commands, exec commands (`npx`, `bunx`, `pnpx`, `npm exec`, `bun x`, `pnpm dlx`, `yarn dlx`), and bun as a runtime (`bun file.ts`, `bun test`, `bun build`).
 
-A project command with no faithful equivalent (an unknown flag, `npm link`, `npx` in a yarn classic repo) prints an error and runs nothing.
+A project command with no faithful equivalent (an unknown flag, `npm link`, `outdated`, a script that doesn't exist) prints an error and runs nothing. So do bun and pnpm install, add, remove and update in npm or yarn repos: those would run dependency install scripts that bun and pnpm block by default.
 
 To skip detour once, use `command npm ...`.
