@@ -1,0 +1,293 @@
+#!/usr/bin/env -S zsh -f
+setopt extendedglob
+zmodload zsh/files zsh/mapfile zsh/datetime
+root=${0:A:h:h}
+tmp=$(mktemp -d)
+trap 'cd /; rm -rf $tmp' EXIT
+
+iterations=${FUZZ_ITERATIONS:-2000}
+rng=${FUZZ_SEED:-$(( (RANDOM << 15 | RANDOM) % 2147483646 + 1 ))}
+first_seed=$rng
+
+mkdir -p $tmp/stubs
+for name in npm npx bun bunx pnpm pnpx yarn; do
+  print -r -- '#!/bin/zsh -f
+executed=(${0:t} "$@")
+print -rn -- "${(j: :)${(@qq)executed}}" > $STUB_LOG' > $tmp/stubs/$name
+  chmod 755 $tmp/stubs/$name
+done
+ln -s $commands[jq] $tmp/stubs/jq
+path=($tmp/stubs /usr/bin /bin)
+source $root/detour.plugin.zsh
+export STUB_LOG=$tmp/executed
+
+typed_pms=(npm npx bun bunx pnpm pnpx yarn)
+usage_words=(node deno NPM corepack '')
+typeset -A exec_form=(npm npx bun bunx pnpm pnpm yarn yarn)
+typeset -A first_words=(
+  npm 'install i in add ci clean-install ic install-clean uninstall un remove rm r run run-script test t tst start stop restart exec x update up upgrade outdated link audit view whoami init'
+  npx '-y --yes -- --bun --package cowsay tsc zod'
+  bun 'install i ci add a remove rm r run x update up outdated link pm why test build create upgrade'
+  bunx '-- --bun -y cowsay tsc vite'
+  pnpm 'install i add remove rm uninstall un run run-script test t tst dlx update up upgrade outdated exec why list audit'
+  pnpx '-- --yes cowsay tsc typescript'
+  yarn 'install add remove run dlx upgrade outdated up why global list --frozen-lockfile --immutable'
+)
+package_names=(zod typescript @types/node zod@3 '@scope/pkg@^1.2.0' cowsay tsc vite ./local file:../x git+https://x.test/y.git)
+flag_tokens=(-D --save-dev -E --save-exact -O --save-optional -d --dev --exact --optional --frozen-lockfile --immutable -y --yes -g --global --location=global -h --help -v --version --silent -w --filter --cwd --bun --package -P --prod --port=3 - -zod --evil)
+dashdash=(--)
+odd_tokens=('' 'two words' ' lead' "it's" 'say "hi"' $'\x60x\x60' '*' 'pkg*' '[ab]' '?' zöd 日本 🎉 $'a\tb' $'a\nb' $'x\n' $'\e[31mred')
+script_names=(dev test start build why list global link x lint 'my script' zöd -x)
+bin_names=(tsc cowsay vite typescript)
+lockfiles=(bun.lock bun.lockb npm-shrinkwrap.json package-lock.json pnpm-lock.yaml yarn.lock)
+typeset -A lockfile_pm=(bun.lock bun bun.lockb bun npm-shrinkwrap.json npm package-lock.json npm pnpm-lock.yaml pnpm yarn.lock yarn)
+package_managers=(
+  '' ''
+  '' ''
+  '"packageManager": "npm@10.2.0"' npm
+  '"packageManager": "bun@1.1.0"' bun
+  '"packageManager": "pnpm@9.1.0+sha512.abc"' pnpm
+  '"packageManager": "pnpm"' pnpm
+  '"packageManager": "yarn@1.22.19"' yarn
+  '"packageManager": "yarn@4.5.0"' yarn
+  '"packageManager": "deno@1.0.0"' ''
+  '"packageManager": ""' ''
+  '"packageManager": 42' ''
+  '"engines": {"packageManager": "pnpm@9"}' ''
+)
+consumed_flags=(-- -D --save-dev -E --save-exact -O --save-optional -d --dev --exact --optional --frozen-lockfile --immutable -y --yes)
+generated_flags=(--save-dev --save-exact --save-optional --dev --exact --optional --frozen-lockfile --immutable)
+
+typeset -A violations shortest shortest_length
+
+pick() {
+  rng=$(( rng * 48271 % 2147483647 ))
+  REPLY=${@[rng % $# + 1]}
+}
+
+draw_token() {
+  pick package_names package_names package_names flag_tokens flag_tokens dashdash odd_tokens odd_tokens script_names
+  pick "${(@P)REPLY[@]}"
+}
+
+build_fixture() {
+  cd $tmp
+  rm -rf $tmp/w
+  mkdir -p $tmp/w/a/b
+  fixture=() level_pm=() level_locks=()
+  pick 1 2 3 4 5 6 7 8 9 10
+  local none=$(( REPLY == 1 ))
+  local level dir pair lockfile json name
+  local -a parts scripts locks
+
+  for level in 1 2 3; do
+    dir=$tmp/w${${:-/a/b}[1,(level - 1) * 2]}
+    level_pm[level]= level_locks[level]=
+    (( none )) && continue
+
+    pick 0 1
+    if (( REPLY )); then
+      pick {0..$(( $#package_managers / 2 - 1 ))}
+      pair=$REPLY
+      scripts=()
+      for name in $script_names; do
+        pick 0 0 1
+        (( REPLY )) && scripts+=("\"$name\": \"x\"")
+      done
+      parts=(${package_managers[pair * 2 + 1]} "\"scripts\": {${(j:, :)scripts}}")
+      json="{${(j:, :)${(@)parts:#}}}"
+      print -r -- $json > $dir/package.json
+      level_pm[level]=${package_managers[pair * 2 + 2]}
+      fixture+=("${dir#$tmp/}/package.json $json")
+    fi
+
+    pick 0 0 1 1 2
+    locks=()
+    repeat $REPLY; do
+      pick $lockfiles
+      : > $dir/$REPLY
+      locks+=($REPLY)
+      fixture+=(${dir#$tmp/}/$REPLY)
+    done
+    level_locks[level]=${(j: :)${(u)locks/(#m)*/$lockfile_pm[$MATCH]}}
+
+    pick 0 0 0 1
+    (( REPLY )) && : > $dir/.yarnrc.yml && fixture+=(${dir#$tmp/}/.yarnrc.yml)
+
+    pick 0 0 1
+    (( REPLY )) || continue
+    pick $bin_names
+    name=$REPLY
+    pick node_modules/.bin/$name node_modules/$name/package.json
+    mkdir -p $dir/$REPLY:h
+    : > $dir/$REPLY
+    fixture+=(${dir#$tmp/}/$REPLY)
+  done
+
+  pick 1 2 3
+  cwd_level=$REPLY
+  cwd=$tmp/w${${:-/a/b}[1,(cwd_level - 1) * 2]}
+
+  project_pm=
+  local -a pms
+  for (( level = cwd_level; level >= 1; level-- )); do
+    [[ -n $level_pm[level] ]] && { project_pm=$level_pm[level]; break }
+    pms=(${=${(u)=level_locks[level]}})
+    (( $#pms == 1 )) && { project_pm=$pms; break }
+    (( $#pms > 1 )) && break
+  done
+}
+
+generate_argv() {
+  pick {1..40}
+  if (( REPLY == 1 )); then
+    pick "$usage_words[@]"
+    typed=$REPLY
+  else
+    pick $typed_pms
+    typed=$REPLY
+  fi
+  args=()
+
+  pick {1..10}
+  (( REPLY == 1 )) && return
+  pick 0 1 1 1
+  if (( REPLY && $+first_words[$typed] )); then
+    pick ${=first_words[$typed]} $script_names
+    args+=($REPLY)
+  else
+    draw_token
+    args+=("$REPLY")
+  fi
+
+  pick 0 1 1 2 2 3 4
+  repeat $REPLY; do
+    draw_token
+    args+=("$REPLY")
+  done
+}
+
+violate() {
+  local name=$1
+  (( violations[$name]++ ))
+  (( $+shortest[$name] && $#args >= shortest_length[$name] )) && return
+  shortest_length[$name]=$#args
+  shortest[$name]="FUZZ_SEED=$case_seed: in ${cwd#$tmp/} [${(j:; :)fixture}] ran $typed ${(j: :)${(@q+)args}} -> exit $rc, stdout (${(j: :)${(@q+)executed}}), stderr ${(q+)err}"
+}
+
+run_case() {
+  cd $cwd
+  $root/bin/detour $typed "$args[@]" > $tmp/out 2> $tmp/err
+  rc=$?
+  out=$mapfile[$tmp/out] err=$mapfile[$tmp/err]
+  executed=("${(@ps:\0:)out}")
+  (( $typed_pms[(Ie)$typed] )) || return
+
+  rm -f $STUB_LOG
+  $typed "$args[@]" > /dev/null 2> $tmp/werr
+  wrc=$?
+  werr=$mapfile[$tmp/werr]
+}
+
+check_usage() {
+  (( rc == 2 && ! $#out )) || violate usage_exit
+}
+
+check_refusal() {
+  [[ -z $out ]] || violate refusal_executes
+  [[ ! -e $STUB_LOG ]] || violate wrapper_refusal_executes
+  [[ $err == 'detour: no faithful '* ]] || violate refusal_message
+  [[ $err != *"detour: $typed → "* ]] || violate notice_and_refusal
+}
+
+check_passthrough() {
+  local -a typed_argv=($typed "$args[@]")
+  [[ $#executed == $#typed_argv && ${(pj:\0:)executed} == ${(pj:\0:)typed_argv} ]] || violate passthrough_byte_exact
+}
+
+check_translation() {
+  local -a rest=("${(@)executed[2,-1]}")
+  [[ -n $project_pm ]] || violate translated_without_project
+  [[ $executed[1] == ($project_pm|$exec_form[$project_pm]) && $executed[1] != $typed ]] || violate wrong_package_manager
+  [[ $err != *'detour: no faithful'* ]] || violate notice_and_refusal
+
+  local line=${err%$'\n'}
+  local control_issue=
+  [[ "$args[*]" == *[$'\1'-$'\37'$'\177']* ]] && control_issue=known_issue_raw_control_in_notice
+  [[ $err == *$'\n' && $line != *$'\n'* ]] || violate ${control_issue:-notice_not_one_line}
+  [[ ${line//$'\e['[0-9;]#m/} != *[$'\1'-$'\37'$'\177']* ]] || violate ${control_issue:-notice_control_characters}
+
+  local -a user_tokens=("$args[@]")
+  [[ $typed == (npm|bun|pnpm|yarn) ]] && shift user_tokens 2> /dev/null
+  local token index=1
+  for token in "$user_tokens[@]"; do
+    (( $consumed_flags[(Ie)$token] )) && continue
+    while (( index <= $#rest )) && [[ $rest[index] != "$token" ]]; do
+      (( index++ ))
+    done
+    (( index > $#rest )) && { violate user_token_dropped; break }
+    (( index++ ))
+  done
+
+  local target=0
+  [[ $executed[1] == (npx|bunx) ]] && target=1
+  [[ $rest[1] == run || ( $executed[1] == (pnpm|yarn) && $rest[1] == dlx ) ]] && target=2
+  for (( index = 1; index <= $#rest; index++ )); do
+    [[ $rest[index] == -* ]] || continue
+    (( target && index > target )) && continue
+    (( $generated_flags[(Ie)$rest[index]] )) && continue
+    (( index == target )) && { violate known_issue_exec_target_flag; break }
+    violate flag_leaked
+    break
+  done
+}
+
+check_wrapper() {
+  (( wrc == rc )) || violate wrapper_exit
+  [[ $werr == $err ]] || violate wrapper_stderr
+  (( rc == 0 )) || return
+  [[ $mapfile[$STUB_LOG] == "${(j: :)${(@qq)executed}}" ]] && return
+  if [[ $executed[-1] == *$'\n' ]]; then
+    violate known_issue_wrapper_trailing_newline
+  else
+    violate wrapper_byte_exact
+  fi
+}
+
+check_case() {
+  if (( ! $typed_pms[(Ie)$typed] )); then
+    check_usage
+    return
+  fi
+
+  if (( rc == 1 )); then
+    check_refusal
+  elif (( rc != 0 )); then
+    violate exit_code
+  elif [[ -z $err ]]; then
+    check_passthrough
+  elif [[ $err == "detour: $typed → "* ]]; then
+    check_translation
+  else
+    violate stray_stderr
+  fi
+
+  check_wrapper
+}
+
+started=$EPOCHREALTIME
+for (( i = 1; i <= iterations; i++ )); do
+  case_seed=$rng
+  build_fixture
+  generate_argv
+  run_case
+  check_case
+done
+
+failed=0
+for name in ${(ok)violations}; do
+  print -r -- "$name: $violations[$name] cases, shortest: $shortest[$name]"
+  [[ $name == known_issue_* ]] || failed=1
+done
+printf 'fuzz: %d iterations from FUZZ_SEED=%d in %.1fs\n' $iterations $first_seed $(( EPOCHREALTIME - started ))
+(( ! failed ))
