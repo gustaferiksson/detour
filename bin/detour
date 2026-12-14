@@ -1,0 +1,261 @@
+#!/usr/bin/env -S zsh -f
+setopt extended_glob
+
+typeset -A lock_pm=(
+  bun.lock bun  bun.lockb bun  pnpm-lock.yaml pnpm  yarn.lock yarn
+  package-lock.json npm  npm-shrinkwrap.json npm
+)
+typeset -A exec_sub=(npx exec bunx x pnpx dlx)
+project_agnostic=(
+  -h --help help -v --version version
+  login logout adduser whoami token profile owner access
+  publish unpublish deprecate dist-tag pack
+  view v info show search s docs home repo ping doctor
+  config c get set cache store env setup self-update completion completions
+  init create npm
+)
+bun_runtime=(test build compile repl exec check lint fmt upgrade discord feedback)
+
+typed=$1
+shift
+typed_argv=("$typed" "$@")
+family=${${${typed/#npx/npm}/#bunx/bun}/#pnpx/pnpm}
+pkg= repo= berry= source=
+opts=() pkgs=() rest=() cmd=() script= intent=
+
+pass() {
+  print -rn -- "${(pj:\0:)typed_argv}"
+  exit 0
+}
+
+fail() {
+  local typed_line="${(j: :)${(@q-)typed_argv}}"
+  local msg="detour: no faithful $repo equivalent ($source) for: $typed_line. Bypass with: command $typed_line"
+  [[ -t 2 ]] && msg=$'\e[31m'$msg$'\e[0m'
+  print -ru2 -- $msg
+  exit 1
+}
+
+read_package_manager() {
+  [[ $(<$1/package.json) == *'"packageManager"'* ]] && (( $+commands[jq] )) || return 1
+  local spec=$(jq -r '.packageManager // empty' $1/package.json 2>/dev/null)
+  local name=${spec%%@*} major=${${spec#*@}%%.*}
+  [[ $name == (npm|bun|pnpm|yarn) ]] || return 1
+  repo=$name
+  source=packageManager
+  [[ $name == yarn && $major == <2-> ]] && berry=1
+  return 0
+}
+
+read_lockfile() {
+  local -a found=($1/(${~${(j:|:)${(k)lock_pm}}})(N:t))
+  (( $#found )) || return 1
+
+  local -aU pms=()
+  local lock
+  for lock in $found; pms+=$lock_pm[$lock]
+  (( $#pms == 1 )) || pass
+
+  repo=$pms[1]
+  source=$found[1]
+  [[ $repo == yarn && -f $1/.yarnrc.yml ]] && berry=1
+  return 0
+}
+
+detect() {
+  local dir=$PWD
+  while true; do
+    [[ -z $pkg && -f $dir/package.json ]] && pkg=$dir/package.json
+    [[ -f $dir/package.json ]] && read_package_manager $dir && return 0
+    read_lockfile $dir && return 0
+    [[ $dir == / ]] && return 1
+    dir=${dir:h}
+  done
+}
+
+has_script() {
+  [[ -n $pkg && -n $1 ]] && (( $+commands[jq] )) || return 1
+  jq -e --arg s $1 '.scripts[$s] | type == "string"' $pkg >/dev/null 2>&1
+}
+
+parse_install() {
+  local verb=$1 frozen= arg
+  shift
+  for arg; do
+    case $family:$arg in
+      (npm|pnpm):(-D|--save-dev)|bun:(-d|-D|--dev)|yarn:(-D|--dev)) opts+=dev ;;
+      (npm|pnpm):(-E|--save-exact)|(bun|yarn):(-E|--exact)) opts+=exact ;;
+      (npm|pnpm):(-O|--save-optional)|bun:--optional|yarn:(-O|--optional)) opts+=optional ;;
+      (bun|pnpm|yarn):--frozen-lockfile|yarn:--immutable) frozen=1 ;;
+      *:-*) fail ;;
+      *) pkgs+=$arg ;;
+    esac
+  done
+
+  if (( $#pkgs )); then
+    [[ -n $frozen || $verb == install && $family == yarn ]] && fail
+    intent=add
+    return
+  fi
+
+  [[ $verb == add || -n $opts ]] && fail
+  intent=${${frozen:+frozen}:-install}
+}
+
+parse_pkgs() {
+  intent=$1
+  shift
+  (( ${argv[(I)-*]} )) && fail
+  [[ $intent == remove && $# == 0 ]] && fail
+  pkgs=("$@")
+}
+
+parse_run() {
+  [[ -z $1 || $1 == -* ]] && fail
+  script=$1
+  shift
+  intent=run
+
+  if [[ $family != npm ]]; then
+    [[ $1 == -- ]] && shift
+    rest=("$@")
+    return
+  fi
+
+  local split=${argv[(i)--]}
+  (( ${argv[1,split-1][(I)-*]} )) && fail
+  rest=("${(@)argv[1,split-1]}" "${(@)argv[split+1,-1]}")
+}
+
+parse_exec() {
+  local dashdash=
+  while [[ $1 == -* ]]; do
+    case $family:$1 in
+      npm:(-y|--yes)) shift ;;
+      *:--) dashdash=1; shift; break ;;
+      *) fail ;;
+    esac
+  done
+
+  [[ -n $1 ]] || fail
+  [[ $typed == npm && -z $dashdash ]] && (( ${argv[2,-1][(I)-*]} )) && fail
+  intent=exec
+  rest=("$@")
+}
+
+parse_npm() {
+  local sub=$1
+  shift
+  case $sub in
+    install|i|in|add) parse_install install "$@" ;;
+    ci|clean-install|ic|install-clean) (( $# )) && fail; intent=frozen ;;
+    uninstall|un|remove|rm|r) parse_pkgs remove "$@" ;;
+    run|run-script) parse_run "$@" ;;
+    test|t|tst) parse_run test "$@" ;;
+    start|stop|restart) parse_run $sub "$@" ;;
+    exec|x) parse_exec "$@" ;;
+    update|up|upgrade) parse_pkgs update "$@" ;;
+    outdated) parse_pkgs outdated "$@" ;;
+    *) fail ;;
+  esac
+}
+
+parse_bun() {
+  local sub=$1
+  shift
+  case $sub in
+    install|i) parse_install install "$@" ;;
+    ci) (( $# )) && fail; intent=frozen ;;
+    add|a) parse_install add "$@" ;;
+    remove|rm|r) parse_pkgs remove "$@" ;;
+    run) [[ -e $1 ]] || ! has_script $1 && pass; parse_run "$@" ;;
+    x) parse_exec "$@" ;;
+    update|up) parse_pkgs update "$@" ;;
+    outdated) parse_pkgs outdated "$@" ;;
+    link|unlink|pm|why|audit|dedupe|prune|patch|patch-commit) fail ;;
+    *) has_script $sub || pass; parse_run $sub "$@" ;;
+  esac
+}
+
+parse_pnpm() {
+  local sub=$1
+  shift
+  case $sub in
+    install|i) parse_install install "$@" ;;
+    add) parse_install add "$@" ;;
+    remove|rm|uninstall|un) parse_pkgs remove "$@" ;;
+    run|run-script) parse_run "$@" ;;
+    test|t|tst) parse_run test "$@" ;;
+    dlx) parse_exec "$@" ;;
+    update|up|upgrade) parse_pkgs update "$@" ;;
+    outdated) parse_pkgs outdated "$@" ;;
+    *) has_script $sub || fail; parse_run $sub "$@" ;;
+  esac
+}
+
+parse_yarn() {
+  local sub=$1
+  shift
+  case $sub in
+    install) parse_install install "$@" ;;
+    -*) parse_install install $sub "$@" ;;
+    add) parse_install add "$@" ;;
+    remove) parse_pkgs remove "$@" ;;
+    run) parse_run "$@" ;;
+    dlx) parse_exec "$@" ;;
+    upgrade) parse_pkgs update "$@" ;;
+    outdated) parse_pkgs outdated "$@" ;;
+    *) has_script $sub || fail; parse_run $sub "$@" ;;
+  esac
+}
+
+render() {
+  local target=${${berry:+berry}:-$repo} prefix=--save-
+  [[ $repo == (bun|yarn) ]] && prefix=--
+  local -a flags=(${opts/#/$prefix})
+
+  case $intent:$target in
+    install:*) cmd=($repo install) ;;
+    frozen:npm) cmd=(npm ci) ;;
+    frozen:berry) cmd=(yarn install --immutable) ;;
+    frozen:*) cmd=($repo install --frozen-lockfile) ;;
+    add:npm) cmd=(npm install $flags "${pkgs[@]}") ;;
+    add:*) cmd=($repo add $flags "${pkgs[@]}") ;;
+    remove:npm) cmd=(npm uninstall "${pkgs[@]}") ;;
+    remove:*) cmd=($repo remove "${pkgs[@]}") ;;
+    run:npm) cmd=(npm run $script); (( $#rest )) && cmd+=(-- "${rest[@]}") ;;
+    run:*) cmd=($repo run $script "${rest[@]}") ;;
+    exec:npm) cmd=(npx "${rest[@]}") ;;
+    exec:bun) cmd=(bunx "${rest[@]}") ;;
+    exec:pnpm) cmd=(pnpm dlx "${rest[@]}") ;;
+    exec:berry) cmd=(yarn dlx "${rest[@]}") ;;
+    update:(npm|bun|pnpm)) cmd=($repo update "${pkgs[@]}") ;;
+    update:yarn) cmd=(yarn upgrade "${pkgs[@]}") ;;
+    outdated:^berry) cmd=($repo outdated "${pkgs[@]}") ;;
+    *) fail ;;
+  esac
+}
+
+detect || pass
+[[ $repo == $family ]] && pass
+if (( ! $# )); then
+  [[ $typed == yarn ]] || pass
+  set -- install
+fi
+(( ${argv[(I)(-g|--global|--location=global)]} )) && pass
+
+if [[ -n $exec_sub[$typed] ]]; then
+  [[ $1 == (-v|--version|-h|--help) ]] && pass
+  set -- $exec_sub[$typed] "$@"
+fi
+
+(( $project_agnostic[(Ie)$1] )) && pass
+[[ $typed == bun ]] && { (( $bun_runtime[(Ie)$1] )) || [[ $1 == -* || $1 == */* || -f $1 ]] } && pass
+
+parse_$family "$@"
+render
+
+notice="detour: $typed → $repo ($source): ${(j: :)${(@q-)cmd}}"
+[[ -t 2 ]] && notice=$'\e[2;33m'$notice$'\e[0m'
+print -ru2 -- $notice
+print -rn -- "${(pj:\0:)cmd}"
