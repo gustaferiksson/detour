@@ -57,6 +57,14 @@ fixture npmrc-parent/project "$scripts" 'bun (bun.lock)' bun.lock
 print -r -- 'ignore-scripts=true' > $tmp/npmrc-parent/.npmrc
 fixture yarnrc-parent/project "$scripts" 'npm (package-lock.json)' package-lock.json
 print -r -- '--install.ignore-scripts true' > $tmp/yarnrc-parent/.yarnrc
+fixture enable-scripts-parent/project "$scripts" 'npm (package-lock.json)' package-lock.json
+print -r -- 'enableScripts: "false"  # off' > $tmp/enable-scripts-parent/.yarnrc.yml
+fixture enable-scripts-true/project "$scripts" 'npm (package-lock.json)' package-lock.json
+print -r -- 'enableScripts: true' > $tmp/enable-scripts-true/.yarnrc.yml
+fixture foreign-parent-json/yarn "$scripts" 'yarn (yarn.lock)' yarn.lock
+fixture foreign-parent-json/pnpm "$scripts" 'pnpm (pnpm-lock.yaml)' pnpm-lock.yaml
+fixture foreign-parent-json/bun "$scripts" 'bun (bun.lock)' bun.lock
+ln -s /etc/hosts $tmp/foreign-parent-json/package.json
 fixture empty-script '"scripts": {"dev": ""}' 'bun (bun.lock)' bun.lock
 fixture pm-url '"packageManager": "yarn@https://x.test/yarn.tgz"' '' yarn.lock
 fixture pm-bare '"packageManager": "pnpm"' '' pnpm-lock.yaml
@@ -66,6 +74,8 @@ fixture pm-escaped '"packageManag\u0065r": "yarn@file:x.tgz"' '' yarn.lock
 fixture pm-escaped-valid '"packageManag\u0065r": "pnpm@9.1.0"' 'pnpm (packageManager)' package-lock.json
 fixture pm-parent '"packageManager": "yarn@https://x.test/yarn.tgz"' ''
 fixture pm-parent/app "$scripts" '' yarn.lock
+mkdir -p $tmp/rc/home-berry
+print -r -- 'enableScripts: false' > $tmp/rc/home-berry/.yarnrc.yml
 mkdir -p $tmp/rc/home-npm $tmp/rc/home-yarn $tmp/rc/node/bin $tmp/rc/node/etc
 print -r -- 'ignore-scripts=true' > $tmp/rc/home-npm/.npmrc
 print -r -- 'ignore-scripts true' > $tmp/rc/home-yarn/.yarnrc
@@ -182,6 +192,10 @@ refuses 'NPM_CONFIG_USERCONFIG=$tmp/rc/npmrc npm install'
 refuses 'npm_config_globalconfig=$tmp/rc/npmrc npm install'
 refuses 'PATH=$tmp/rc/node/bin:$PATH npm install'
 check 'npm_config_ignore_scripts=true npm test' 'bun run test' '*' 0
+refuses 'YARN_ENABLE_SCRIPTS=false yarn add zod'
+refuses 'yarn_enable_scripts=0 npm install'
+check 'YARN_ENABLE_SCRIPTS=true npm install' 'bun install' '*' 0
+refuses 'HOME=$tmp/rc/home-berry yarn install'
 check 'detour() { print -rn -- bun install }; npm install' '' 'detour: wrapper and binary out of sync, open a new shell' 1
 check 'mkdir gone && cd gone && rmdir ../gone && perl -e "alarm 5; exec @ARGV" detour npm install zod | tr "\0" .' 'npm.install.zod' '' 0
 
@@ -311,6 +325,22 @@ translates 'npm run dev' 'bun run dev'
 
 at=yarnrc-parent/project
 refuses 'yarn add zod'
+
+at=enable-scripts-parent/project
+refuses 'yarn add zod'
+translates 'yarn run dev' 'npm run dev'
+
+at=enable-scripts-true/project
+translates 'yarn add zod' 'npm install zod'
+
+at=foreign-parent-json/yarn
+refuses 'npm run dev'
+
+at=foreign-parent-json/pnpm
+refuses 'npm run dev'
+
+at=foreign-parent-json/bun
+translates 'npm run dev' 'bun run dev'
 
 at=empty-script
 refuses 'npm run dev'

@@ -76,10 +76,10 @@ build_fixture() {
   cd $tmp
   rm -rf $tmp/w
   mkdir -p $tmp/w/a/b
-  fixture=() level_pm=() level_locks=() level_json=() level_scripts=() level_ignore=() level_foreign_yarnrc=()
-  unset npm_config_ignore_scripts
-  pick 0 0 0 0 0 0 0 0 0 1
-  (( REPLY )) && export npm_config_ignore_scripts=true && fixture+=(npm_config_ignore_scripts=true)
+  fixture=() level_pm=() level_locks=() level_json=() level_scripts=() level_ignore=() level_foreign_yarnrc=() level_foreign_json=()
+  unset npm_config_ignore_scripts YARN_ENABLE_SCRIPTS
+  pick '' '' '' '' '' '' '' '' npm_config_ignore_scripts=true YARN_ENABLE_SCRIPTS=0
+  [[ -n $REPLY ]] && export $REPLY && fixture+=($REPLY)
   pick 1 2 3 4 5 6 7 8 9 10
   local none=$(( REPLY == 1 ))
   local level dir pair lockfile json name
@@ -87,7 +87,7 @@ build_fixture() {
 
   for level in 1 2 3; do
     dir=$tmp/w${${:-/a/b}[1,(level - 1) * 2]}
-    level_pm[level]= level_locks[level]= level_json[level]= level_scripts[level]= level_ignore[level]= level_foreign_yarnrc[level]=
+    level_pm[level]= level_locks[level]= level_json[level]= level_scripts[level]= level_ignore[level]= level_foreign_yarnrc[level]= level_foreign_json[level]=
     (( none )) && continue
 
     pick 0 1
@@ -120,8 +120,12 @@ build_fixture() {
     done
     level_locks[level]=${(j: :)${(u)locks/(#m)*/$lockfile_pm[$MATCH]}}
 
-    pick 0 0 0 1
+    pick 0 0 0 0 0 0 1 2
     (( REPLY )) && : > $dir/.yarnrc.yml && fixture+=(${dir#$tmp/}/.yarnrc.yml)
+    (( REPLY == 2 )) && print -r -- 'enableScripts: false' > $dir/.yarnrc.yml && level_ignore[level]=1 && fixture+=('  enableScripts: false')
+
+    pick 0 0 0 0 0 1
+    (( REPLY && ! level_json[level] )) && ln -s /etc/hosts $dir/package.json && level_foreign_json[level]=1 && fixture+=("${dir#$tmp/}/package.json -> /etc/hosts")
 
     pick 0 0 0 0 0 1
     (( REPLY )) && print -r -- 'ignore-scripts=true' > $dir/.npmrc && level_ignore[level]=1 && fixture+=(${dir#$tmp/}/.npmrc)
@@ -142,8 +146,9 @@ build_fixture() {
   pick 1 2 3
   cwd_level=$REPLY
   cwd=$tmp/w${${:-/a/b}[1,(cwd_level - 1) * 2]}
-  ignores_scripts=${npm_config_ignore_scripts:+1}${(j::)level_ignore[1,cwd_level]}
+  ignores_scripts=${npm_config_ignore_scripts:+1}${YARN_ENABLE_SCRIPTS:+1}${(j::)level_ignore[1,cwd_level]}
   foreign_yarnrc=${(j::)level_foreign_yarnrc[1,cwd_level]}
+  foreign_json=${(j::)level_foreign_json[1,cwd_level]}
 
   project_pm= project_scripts=()
   for (( level = cwd_level; level >= 1; level-- )); do
@@ -239,6 +244,7 @@ check_translation() {
   [[ $typed == (bun|pnpm) && $rest[1] != run ]] && violate install_family_from_bun_pnpm
   [[ -n $ignores_scripts && $rest[1] != run ]] && violate install_family_ignoring_ignore_scripts
   [[ $executed[1] == yarn && -n $foreign_yarnrc ]] && violate yarn_with_foreign_yarnrc
+  [[ $executed[1] == (yarn|pnpm) && -n $foreign_json ]] && violate corepack_with_foreign_package_json
   [[ $executed[1] == yarn ]] && (( ${rest[(I)--use-yarnrc*]} )) && violate yarn_with_use_yarnrc
   [[ $rest[1] != outdated ]] || violate outdated_translated
 

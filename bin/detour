@@ -78,8 +78,9 @@ main() {
   fi
   if [[ $project_pm == yarn ]]; then
     (( ${forwarded_args[(I)--use-yarnrc*]} )) && fail
-    has_foreign_yarnrc && fail
+    has_foreign_ancestor .yarnrc .yarnrc.yml && fail
   fi
+  [[ $project_pm == (yarn|pnpm) ]] && has_foreign_ancestor package.json && fail
   translate
   announce
   print -rn -- "${(pj:\0:)translated}$output_end"
@@ -194,13 +195,14 @@ has_script() {
 }
 
 ignores_scripts() {
-  local -a files=($HOME/.npmrc $HOME/.yarnrc)
+  local -a files=($HOME/.npmrc $HOME/.yarnrc $HOME/.yarnrc.yml)
   (( $+commands[node] )) && files+=${commands[node]:h:h}/etc/npmrc
 
   local line
   for line in ${(f)"$(env)"}; do
     case ${(L)line%%=*} in
       npm_config_ignore[-_]scripts|yarn_ignore_scripts) return 0 ;;
+      yarn_enable_scripts) [[ ${(L)line#*=} == (true|1) ]] || return 0 ;;
       npm_config_userconfig|npm_config_globalconfig) files+=${line#*=} ;;
       npm_config_prefix) files+=${line#*=}/etc/npmrc ;;
     esac
@@ -208,26 +210,31 @@ ignores_scripts() {
 
   local dir=$PWD
   while :; do
-    files+=($dir/.npmrc $dir/.yarnrc)
+    files+=($dir/.npmrc $dir/.yarnrc $dir/.yarnrc.yml)
     [[ $dir == / ]] && break
     dir=${dir:h}
   done
 
-  local file
+  local file content
   for file in $files; do
     [[ -f $file ]] || continue
     [[ -r $file ]] || return 0
-    [[ ${(L)"$(<$file)"} == *ignore[-_]scripts* ]] && return 0
+    content=${(L)"$(<$file)"}
+    [[ $content == *ignore[-_]scripts* ]] && return 0
+    for line in ${(f)content}; do
+      line=${${line%%#*}//[[:space:]\"\']/}
+      [[ $line == *enablescripts* && $line != enablescripts:true ]] && return 0
+    done
   done
   return 1
 }
 
-# yarn reads .yarnrc and .yarnrc.yml from every parent directory
-has_foreign_yarnrc() {
-  local dir=$PWD file
+# yarn reads its rc files, and corepack the packageManager field, from every parent directory
+has_foreign_ancestor() {
+  local dir=$PWD name
   while :; do
-    for file in $dir/.yarnrc $dir/.yarnrc.yml; do
-      [[ -e $file || -L $file ]] && [[ ! -O $file ]] && return 0
+    for name; do
+      [[ -e $dir/$name || -L $dir/$name ]] && [[ ! -O $dir/$name ]] && return 0
     done
     [[ $dir == / ]] && return 1
     dir=${dir:h}
