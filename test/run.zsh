@@ -23,7 +23,10 @@ fixture() {
   mkdir -p $tmp/$name
   print -r -- "{$json}" > $tmp/$name/package.json
   local file
-  for file; do : > $tmp/$name/$file; done
+  for file; do
+    mkdir -p $tmp/$name/${file:h}
+    : > $tmp/$name/$file
+  done
   label[$name]=$tag
 }
 
@@ -39,6 +42,9 @@ fixture pm-berry '"packageManager": "yarn@4.5.0"' 'yarn (packageManager)'
 fixture mono '"workspaces": ["packages/*"]' 'bun (bun.lock)' bun.lock
 fixture mono/packages/app '"scripts": {"app-dev": "x"}' 'bun (bun.lock)'
 fixture mixed '' '' bun.lock package-lock.json
+fixture builtin-scripts '"scripts": {"why": "x", "global": "x", "list": "x"}' 'bun (bun.lock)' bun.lock
+fixture bun-local-tsc "$scripts" 'bun (bun.lock)' bun.lock node_modules/.bin/tsc
+fixture pnpm-local-typescript "$scripts" 'pnpm (pnpm-lock.yaml)' pnpm-lock.yaml node_modules/typescript/package.json
 mkdir -p $tmp/none
 
 passed=0 failed=0
@@ -119,6 +125,7 @@ passes 'npx --version'
 check 'STUB_EXIT=3 npm install' 'bun install' '*' 3
 check 'p=$PATH; unset -f npm; eval "$(detour init zsh)"; [[ $PATH == $p ]] && npm install zod' 'bun add zod' '*' 0
 check 'detour init bash' '' 'usage: detour init zsh' 2
+check 'detour node index.js' '' 'usage: detour init zsh' 2
 
 at=npm
 translates 'bun run dev --port 3' 'npm run dev -- --port 3'
@@ -208,6 +215,24 @@ passes 'yarn'
 
 at=mixed
 passes 'npm install zod'
+
+at=builtin-scripts
+refuses 'yarn why zod'
+refuses 'yarn global add zx'
+refuses 'pnpm why zod'
+refuses 'pnpm list'
+
+at=bun-local-tsc
+refuses 'pnpm dlx tsc'
+refuses 'pnpx tsc'
+refuses 'yarn dlx tsc'
+translates 'npx tsc' 'bunx tsc'
+translates 'pnpm dlx cowsay' 'bunx cowsay'
+
+at=pnpm-local-typescript
+refuses 'npx typescript'
+refuses 'bunx typescript@5'
+translates 'npx cowsay' 'pnpm dlx cowsay'
 
 at=npm
 nvm() {
